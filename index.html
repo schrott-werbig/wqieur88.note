@@ -707,7 +707,7 @@
 /* App-Version: wird bei JEDER Auslieferung erhöht (Datum.Laufnummer) und auf dem
    Sperrbildschirm angezeigt – so ist nach einem Update sofort sichtbar, ob die
    PWA bereits die neue Fassung geladen hat oder noch die alte aus dem Cache zeigt. */
-const APP_VERSION="2026-07-19.2";
+const APP_VERSION="2026-11-30.1";
 
 /* ---- IndexedDB ---- */
 const DB_NAME="secureNotesDB", DB_VER=2;
@@ -5015,6 +5015,81 @@ async function loadSyncCfg(){const rec=await idbGet("meta","synccfg");if(rec){tr
 async function saveSyncCfg(){if(!sync){await idbDelete("meta","synccfg");return;}const blob=await encryptObj(cryptoKey,sync);await idbPut("meta",{id:"synccfg",...blob});}
 async function disconnectSync(){sync=null;await idbDelete("meta","synccfg");}
 
+/* Sync-Zugangsdaten separat sichern/wiederherstellen.
+   Datei = JSON mit eigenem Salt; Inhalt AES-256-GCM, Schlüssel per PBKDF2 aus einem Passwort
+   (leer = Tresor-Passwort der Sitzung). Nur die Zugangsfelder, keine Sync-Zustände. */
+const SYNC_CRED_FILENAME="notizen-sync-zugang.json";
+const SYNC_CRED_FIELDS={webdav:["baseUrl","user","pass"],pcloud:["clientId","accessToken","host"],onedrive:["clientId","refreshToken"]};
+function syncCredsFrom(s){
+  const f=SYNC_CRED_FIELDS[s&&s.provider];if(!f)return null;
+  const o={provider:s.provider};f.forEach(k=>{if(s[k]!=null)o[k]=s[k];});return o;
+}
+async function buildSyncCredFile(creds,pw){
+  const salt=crypto.getRandomValues(new Uint8Array(16));
+  const key=await deriveKey(pw,salt,PBKDF2_ITER);
+  const blob=await encryptObj(key,creds);
+  return {app:"Notizen",format:"sync-credentials-v1",provider:creds.provider,salt:b64e(salt),iter:PBKDF2_ITER,iv:blob.iv,ct:blob.ct,exported:now()};
+}
+async function readSyncCredFile(file,pw){
+  if(!file||file.app!=="Notizen"||file.format!=="sync-credentials-v1")throw new Error("Keine Zugangsdaten-Datei dieser App.");
+  const key=await deriveKey(pw,b64d(file.salt),file.iter||PBKDF2_ITER);
+  let c;try{c=await decryptObj(key,{iv:file.iv,ct:file.ct});}catch(e){const er=new Error("Falsches Passwort für diese Datei.");er.badPw=true;throw er;}
+  const clean=syncCredsFrom(c);if(!clean)throw new Error("Unbekannter Anbieter in der Datei.");
+  return clean;
+}
+function exportSyncCreds(){
+  const creds=syncCredsFrom(sync);if(!creds){toast("Kein Sync eingerichtet");return;}
+  modal({title:"Zugangsdaten sichern",body:
+    '<p style="font-size:13px;">Speichert die Zugangsdaten für <b>'+provName(sync.provider)+'</b> als Datei <b>'+SYNC_CRED_FILENAME+'</b>. Der Inhalt ist <b>verschlüsselt</b>; die Datei kann an einem beliebigen Ort liegen.</p>'+
+    '<input type="password" id="__cpw1" placeholder="Passwort für die Datei (leer = Tresor-Passwort)" autocomplete="new-password">'+
+    '<input type="password" id="__cpw2" placeholder="Passwort wiederholen" autocomplete="new-password">'+
+    (sync.provider==="onedrive"?'<p style="font-size:11.5px;color:var(--text-dim);">Hinweis OneDrive: Das Anmelde-Token läuft nach längerer Nichtnutzung ab. Dann bei der Wiederherstellung neu anmelden (Client-ID bleibt gleich).</p>':'')+
+    (sync.provider==="pcloud"?'<p style="font-size:11.5px;color:var(--text-dim);">Hinweis pCloud: Wird die App im pCloud-Konto widerrufen, ist das gesicherte Token ungültig.</p>':'')+
+    '<p id="__cmsg" style="color:var(--danger);min-height:14px;margin:6px 0 0;font-size:12px;"></p>',
+    buttons:[{label:"Abbrechen",cls:"btn-ghost",act:closeModal},{label:"Datei speichern",cls:"btn-blue",act:async()=>{
+      const p1=$("__cpw1").value,p2=$("__cpw2").value,msg=$("__cmsg");
+      if(p1!==p2){msg.textContent="Die Passwörter stimmen nicht überein.";return;}
+      const pw=p1||sessionPw;
+      if(!pw){msg.textContent="Tresor-Passwort nicht verfügbar – bitte einmal sperren und neu entsperren oder ein eigenes Passwort eingeben.";return;}
+      msg.style.color="var(--text-dim)";msg.textContent="Wird verschlüsselt…";
+      try{
+        const file=await buildSyncCredFile(creds,pw);
+        const b=new Blob([JSON.stringify(file,null,1)],{type:"application/json"});
+        const url=URL.createObjectURL(b);const a=document.createElement("a");a.href=url;a.download=SYNC_CRED_FILENAME;
+        document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);
+        closeModal();toast("Zugangsdaten gespeichert");
+      }catch(e){msg.style.color="var(--danger)";msg.textContent="Fehler beim Speichern: "+(e.message||e);}
+    }}]});
+  $("__cpw1").focus();
+}
+function importSyncCreds(){
+  const inp=document.createElement("input");inp.type="file";inp.accept=".json,application/json";
+  inp.addEventListener("change",async()=>{
+    const f=inp.files&&inp.files[0];if(!f)return;
+    let file;try{file=JSON.parse(await f.text());}catch(e){toast("Ungültige Datei");return;}
+    if(!file||file.format!=="sync-credentials-v1"){toast("Keine Zugangsdaten-Datei dieser App");return;}
+    const apply=async creds=>{
+      const prevSync=sync;
+      sync=Object.assign({},creds,{autoSync:true,lastSync:0,lastRemoteModified:0});
+      if(sync.provider==="onedrive")sync.expiresAt=0; // erzwingt Token-Erneuerung
+      try{
+        if(sync.provider==="webdav")await wdTest();
+        else await providerEnsureToken();
+        await saveSyncCfg();closeModal();updateSyncUI();toast(provName(sync.provider)+" verbunden");syncNow(false);
+      }catch(e){
+        sync=prevSync;
+        modal({title:"Zugangsdaten wiederherstellen",body:'<p>Die Datei wurde gelesen, aber die Verbindung schlug fehl:</p><p style="color:var(--danger);font-size:12.5px;">'+escapeHtml((e&&e.message)||String(e))+'</p><p style="font-size:12.5px;color:var(--text-dim);">Nichts wurde geändert.</p>',buttons:[{label:"Schliessen",cls:"btn-ghost",act:closeModal}]});
+      }
+    };
+    // Erst mit dem Tresor-Passwort versuchen, sonst nachfragen
+    if(sessionPw){try{await apply(await readSyncCredFile(file,sessionPw));return;}catch(e){if(!e.badPw){toast(e.message);return;}}}
+    promptModalPw("Zugangsdaten wiederherstellen","Passwort der Zugangsdaten-Datei",async pw=>{
+      try{await apply(await readSyncCredFile(file,pw));}catch(e){toast(e.message||"Fehler");}
+    });
+  });
+  inp.click();
+}
+
 /* Paket bauen (= verschlüsseltes Backup als Bytes) */
 async function buildPackageBytes(){saveCurrentNote(true);await persist();const cfg=await idbGet("meta","config");const blob=await encryptObj(cryptoKey,vault);const blobs=await idbGetAll("blobs");const pkg={app:"Notizen",format:"encrypted-vault-v2",salt:cfg.salt,iter:cfg.iter,iv:blob.iv,ct:blob.ct,blobs:blobs.map(b=>({id:b.id,iv:b64e(b.iv),ct:b64e(b.ct)})),exported:now()};return new TextEncoder().encode(JSON.stringify(pkg));}
 async function mergeRemotePackage(pkg){
@@ -5157,6 +5232,7 @@ function openSyncModal(){
     const name=provName(sync.provider);const last=sync.lastSync?fmtDate(sync.lastSync):"noch nie";
     modal({title:"Cloud-Sync",body:'<p>Verbunden mit <b>'+name+'</b>. Letzter Sync: '+last+'.<br>Übertragen wird nur das <b>verschlüsselte</b> Paket – die Cloud sieht keinen Klartext.</p><label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:6px;"><input type="checkbox" id="__auto" '+(sync.autoSync?"checked":"")+'> Automatisch beim Start &amp; Schliessen synchronisieren</label>',buttons:[
       {label:"Jetzt synchronisieren",cls:"btn-blue",act:()=>{sync.autoSync=$("__auto").checked;saveSyncCfg();$("modalRoot").innerHTML="";syncNow(false);}},
+      {label:"Zugangsdaten sichern…",cls:"btn-ghost",act:()=>{sync.autoSync=$("__auto").checked;saveSyncCfg();$("modalRoot").innerHTML="";exportSyncCreds();}},
       {label:"Anbieter wechseln…",cls:"btn-ghost",act:()=>{$("modalRoot").innerHTML="";modal({title:"Anbieter wechseln",body:'<p>Die Verbindung zu <b>'+name+'</b> wird getrennt (deine lokalen Notizen bleiben erhalten), danach kannst du einen anderen Anbieter einrichten.</p>',buttons:[{label:"Abbrechen",cls:"btn-ghost",act:closeModal},{label:"Trennen &amp; wechseln",cls:"btn-blue",act:async()=>{await disconnectSync();updateSyncUI();$("modalRoot").innerHTML="";openSyncModal();}}]});}},
       {label:"Trennen",cls:"btn-red",act:()=>{$("modalRoot").innerHTML="";modal({title:"Verbindung trennen",body:'<p>Cloud-Verbindung trennen? Deine lokalen Notizen bleiben vollständig erhalten.</p>',buttons:[{label:"Abbrechen",cls:"btn-ghost",act:closeModal},{label:"Trennen",cls:"btn-red",act:async()=>{await disconnectSync();closeModal();updateSyncUI();toast("Getrennt");}}]});}},
       {label:"Schliessen",cls:"btn-ghost",act:()=>{sync.autoSync=$("__auto").checked;saveSyncCfg();closeModal();}}]});
@@ -5178,7 +5254,7 @@ function openSyncModal(){
         '<p id="__provhint" style="font-size:11.5px;"></p>'+
       '</div>'+
       '<p id="__wmsg" style="color:var(--danger);min-height:14px;margin:6px 0 0;font-size:12px;"></p>',
-      buttons:[{label:"Abbrechen",cls:"btn-ghost",act:closeModal},{label:"Verbinden",cls:"btn-blue",act:connectFromModal}]});
+      buttons:[{label:"Abbrechen",cls:"btn-ghost",act:closeModal},{label:"Zugangsdaten importieren…",cls:"btn-ghost",act:importSyncCreds},{label:"Verbinden",cls:"btn-blue",act:connectFromModal}]});
     $("__ruri").textContent=redirectUri();
     const refresh=()=>{
       const prov=document.querySelector('input[name=__prov]:checked').value;
