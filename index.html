@@ -707,7 +707,7 @@
 /* App-Version: wird bei JEDER Auslieferung erhöht (Datum.Laufnummer) und auf dem
    Sperrbildschirm angezeigt – so ist nach einem Update sofort sichtbar, ob die
    PWA bereits die neue Fassung geladen hat oder noch die alte aus dem Cache zeigt. */
-const APP_VERSION="2026-11-30.1";
+const APP_VERSION="2026-12-11.1";
 
 /* ---- IndexedDB ---- */
 const DB_NAME="secureNotesDB", DB_VER=2;
@@ -5196,9 +5196,24 @@ async function odUpload(bytes){
 /* --- pCloud --- */
 function pcBase(){return "https://"+(sync.host||"api.pcloud.com");}
 async function pcCall(method,params,opts){const u=new URL(pcBase()+"/"+method);Object.entries(params||{}).forEach(([k,v])=>u.searchParams.set(k,v));u.searchParams.set("access_token",sync.accessToken);const r=await fetch(u.toString(),opts||{});return r.json();}
-async function pcMeta(){const j=await pcCall("stat",{path:"/Notizen/notizen.vault"});if(j.result===2009||j.result===2005)return null;if(j.result!==0)throw new Error("pCloud stat "+j.result);return {modified:Date.parse(j.metadata.modified)||0};}
-async function pcDownload(){const j=await pcCall("getfilelink",{path:"/Notizen/notizen.vault"});if(j.result===2009)return null;if(j.result!==0)throw new Error("pCloud link "+j.result);const host=j.hosts&&j.hosts[0];if(!host)return null;const d=await fetch("https://"+host+j.path);if(!d.ok)throw new Error("pCloud download HTTP "+d.status);return new Uint8Array(await d.arrayBuffer());}
-async function pcUpload(bytes){await pcCall("createfolderifnotexists",{path:"/Notizen"});const u=new URL(pcBase()+"/uploadfile");u.searchParams.set("access_token",sync.accessToken);u.searchParams.set("path","/Notizen");u.searchParams.set("nopartial","1");const fd=new FormData();fd.append("notizen.vault",new Blob([bytes],{type:"application/octet-stream"}),"notizen.vault");const r=await fetch(u.toString(),{method:"POST",body:fd});const j=await r.json();if(j.result!==0)throw new Error("pCloud Upload "+j.result+" "+(j.error||""));}
+/* Ordner per folderid statt Pfad: funktioniert mit «Private» (App-Ordner) und «All folders». */
+function pcErr(what,j){return new Error("pCloud "+what+" "+j.result+(j.error?" – "+j.error:""));}
+async function pcFolder(){
+  if(sync.pcFolderId!=null)return sync.pcFolderId;
+  const j=await pcCall("createfolderifnotexists",{folderid:0,name:"Notizen"});
+  if(j.result!==0)throw pcErr("Ordner",j);
+  sync.pcFolderId=j.metadata.folderid;return sync.pcFolderId;
+}
+async function pcFind(retry){
+  const fid=await pcFolder();
+  const j=await pcCall("listfolder",{folderid:fid});
+  if(j.result===2005&&!retry){sync.pcFolderId=null;return pcFind(true);}
+  if(j.result!==0)throw pcErr("listfolder",j);
+  return ((j.metadata&&j.metadata.contents)||[]).find(c=>!c.isfolder&&c.name==="notizen.vault")||null;
+}
+async function pcMeta(){const f=await pcFind();return f?{modified:Date.parse(f.modified)||0}:null;}
+async function pcDownload(){const f=await pcFind();if(!f)return null;const j=await pcCall("getfilelink",{fileid:f.fileid});if(j.result!==0)throw pcErr("link",j);const host=j.hosts&&j.hosts[0];if(!host)return null;const d=await fetch("https://"+host+j.path);if(!d.ok)throw new Error("pCloud download HTTP "+d.status);return new Uint8Array(await d.arrayBuffer());}
+async function pcUpload(bytes,retry){const fid=await pcFolder();const u=new URL(pcBase()+"/uploadfile");u.searchParams.set("access_token",sync.accessToken);u.searchParams.set("folderid",String(fid));u.searchParams.set("nopartial","1");const fd=new FormData();fd.append("notizen.vault",new Blob([bytes],{type:"application/octet-stream"}),"notizen.vault");const r=await fetch(u.toString(),{method:"POST",body:fd});const j=await r.json();if(j.result===2005&&!retry){sync.pcFolderId=null;return pcUpload(bytes,true);}if(j.result!==0)throw pcErr("Upload",j);}
 
 /* Sync ausführen: ziehen+mischen, dann hochladen */
 async function syncNow(silent){
