@@ -707,7 +707,7 @@
 /* App-Version: wird bei JEDER Auslieferung erhöht (Datum.Laufnummer) und auf dem
    Sperrbildschirm angezeigt – so ist nach einem Update sofort sichtbar, ob die
    PWA bereits die neue Fassung geladen hat oder noch die alte aus dem Cache zeigt. */
-const APP_VERSION="2026-12-11.4";
+const APP_VERSION="2026-12-11.5";
 
 /* ---- IndexedDB ---- */
 const DB_NAME="secureNotesDB", DB_VER=2;
@@ -5231,11 +5231,25 @@ async function unzipSingle(buf){
   throw new Error("ZIP leer");
 }
 async function pcDownload(){const f=await pcFind();if(!f)return null;
-  /* getfilelink/gettextfile sind für Web-Apps gesperrt (Referer pcloud.com) – getzip liefert direkt vom API-Server */
-  const u=new URL(pcBase()+"/getzip");u.searchParams.set("fileids",String(f.fileid));u.searchParams.set("access_token",sync.accessToken);
-  const r=await fetch(u.toString(),{referrerPolicy:"no-referrer"});const buf=await r.arrayBuffer();const b=new Uint8Array(buf);
-  if(!(b[0]===0x50&&b[1]===0x4b)){let t="";try{const o=JSON.parse(new TextDecoder().decode(b));t=o.result+(o.error?" – "+o.error:"");}catch(e){t="HTTP "+r.status;}throw new Error("pCloud getzip "+t);}
-  return unzipSingle(buf);}
+  /* getfilelink/gettextfile sind für Web-Apps gesperrt. getzip liefert direkt vom API-Server.
+     Token-Übergabe in drei Varianten probieren; die funktionierende wird gemerkt. */
+  const variants=[
+    ["bearer",u=>[u,{headers:{Authorization:"Bearer "+sync.accessToken}}]],
+    ["auth",u=>{u.searchParams.set("auth",sync.accessToken);return [u,{}];}],
+    ["access_token",u=>{u.searchParams.set("access_token",sync.accessToken);return [u,{}];}]
+  ];
+  const order=sync.pcZipMode?variants.slice().sort((x,y)=>(y[0]===sync.pcZipMode)-(x[0]===sync.pcZipMode)):variants;
+  const errs=[];
+  for(const [name,make] of order){
+    try{
+      const [u,o]=make(new URL(pcBase()+"/getzip?fileids="+encodeURIComponent(String(f.fileid))));
+      const r=await fetch(u.toString(),Object.assign({referrerPolicy:"no-referrer"},o));const buf=await r.arrayBuffer();const b=new Uint8Array(buf);
+      if(b[0]===0x50&&b[1]===0x4b){sync.pcZipMode=name;return unzipSingle(buf);}
+      let t="";try{const j=JSON.parse(new TextDecoder().decode(b));t=j.result+(j.error?" – "+j.error:"");}catch(e){t="HTTP "+r.status;}
+      errs.push(name+": "+t);
+    }catch(e){errs.push(name+": "+e.message);}
+  }
+  throw new Error("pCloud getzip – "+errs.join(" | "));}
 async function pcUpload(bytes,retry){const fid=await pcFolder();const u=new URL(pcBase()+"/uploadfile");u.searchParams.set("access_token",sync.accessToken);u.searchParams.set("folderid",String(fid));u.searchParams.set("nopartial","1");const fd=new FormData();fd.append("notizen.vault",new Blob([bytes],{type:"application/octet-stream"}),"notizen.vault");const r=await fetch(u.toString(),{method:"POST",body:fd,referrerPolicy:"no-referrer"});const j=await r.json();if(j.result===2005&&!retry){sync.pcFolderId=null;return pcUpload(bytes,true);}if(j.result!==0)throw pcErr("Upload",j);}
 
 /* Sync ausführen: ziehen+mischen, dann hochladen */
