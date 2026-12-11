@@ -707,7 +707,7 @@
 /* App-Version: wird bei JEDER Auslieferung erhöht (Datum.Laufnummer) und auf dem
    Sperrbildschirm angezeigt – so ist nach einem Update sofort sichtbar, ob die
    PWA bereits die neue Fassung geladen hat oder noch die alte aus dem Cache zeigt. */
-const APP_VERSION="2026-12-11.2";
+const APP_VERSION="2026-12-11.3";
 
 /* ---- IndexedDB ---- */
 const DB_NAME="secureNotesDB", DB_VER=2;
@@ -5212,7 +5212,16 @@ async function pcFind(retry){
   return ((j.metadata&&j.metadata.contents)||[]).find(c=>!c.isfolder&&c.name==="notizen.vault")||null;
 }
 async function pcMeta(){const f=await pcFind();return f?{modified:Date.parse(f.modified)||0}:null;}
-async function pcDownload(){const f=await pcFind();if(!f)return null;const j=await pcCall("getfilelink",{fileid:f.fileid});if(j.result!==0)throw pcErr("link",j);const host=j.hosts&&j.hosts[0];if(!host)return null;const d=await fetch("https://"+host+j.path,{referrerPolicy:"no-referrer"});if(!d.ok)throw new Error("pCloud download HTTP "+d.status);return new Uint8Array(await d.arrayBuffer());}
+async function pcDownload(){const f=await pcFind();if(!f)return null;
+  /* 1. Weg: gettextfile liefert den Inhalt direkt (das Paket ist JSON-Text) – kein Download-Link, keine Referer-Prüfung */
+  let first="";
+  try{const u=new URL(pcBase()+"/gettextfile");u.searchParams.set("fileid",String(f.fileid));u.searchParams.set("access_token",sync.accessToken);
+    const r=await fetch(u.toString(),{referrerPolicy:"no-referrer"});const t=await r.text();let o=null;try{o=JSON.parse(t);}catch(e){}
+    if(o&&o.app==="Notizen")return new TextEncoder().encode(t);
+    first=o&&o.result?(o.result+(o.error?" – "+o.error:"")):("HTTP "+r.status);
+  }catch(e){first=e.message;}
+  /* 2. Weg (Rückfall): Download-Link */
+  const j=await pcCall("getfilelink",{fileid:f.fileid});if(j.result!==0)throw new Error("pCloud Download: gettextfile "+first+" / link "+j.result+(j.error?" – "+j.error:""));const host=j.hosts&&j.hosts[0];if(!host)return null;const d=await fetch("https://"+host+j.path,{referrerPolicy:"no-referrer"});if(!d.ok)throw new Error("pCloud download HTTP "+d.status);return new Uint8Array(await d.arrayBuffer());}
 async function pcUpload(bytes,retry){const fid=await pcFolder();const u=new URL(pcBase()+"/uploadfile");u.searchParams.set("access_token",sync.accessToken);u.searchParams.set("folderid",String(fid));u.searchParams.set("nopartial","1");const fd=new FormData();fd.append("notizen.vault",new Blob([bytes],{type:"application/octet-stream"}),"notizen.vault");const r=await fetch(u.toString(),{method:"POST",body:fd,referrerPolicy:"no-referrer"});const j=await r.json();if(j.result===2005&&!retry){sync.pcFolderId=null;return pcUpload(bytes,true);}if(j.result!==0)throw pcErr("Upload",j);}
 
 /* Sync ausführen: ziehen+mischen, dann hochladen */
