@@ -707,7 +707,7 @@
 /* App-Version: wird bei JEDER Auslieferung erhöht (Datum.Laufnummer) und auf dem
    Sperrbildschirm angezeigt – so ist nach einem Update sofort sichtbar, ob die
    PWA bereits die neue Fassung geladen hat oder noch die alte aus dem Cache zeigt. */
-const APP_VERSION="2026-12-11.3";
+const APP_VERSION="2026-12-11.4";
 
 /* ---- IndexedDB ---- */
 const DB_NAME="secureNotesDB", DB_VER=2;
@@ -5212,16 +5212,30 @@ async function pcFind(retry){
   return ((j.metadata&&j.metadata.contents)||[]).find(c=>!c.isfolder&&c.name==="notizen.vault")||null;
 }
 async function pcMeta(){const f=await pcFind();return f?{modified:Date.parse(f.modified)||0}:null;}
+/* ZIP mit einer Datei entpacken (Central Directory lesen; «stored» oder «deflate») */
+async function unzipSingle(buf){
+  const u8=new Uint8Array(buf),dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
+  let e=-1;for(let i=u8.length-22;i>=Math.max(0,u8.length-65558);i--){if(dv.getUint32(i,true)===0x06054b50){e=i;break;}}
+  if(e<0)throw new Error("ZIP ungültig (kein Verzeichnis)");
+  let c=dv.getUint32(e+16,true);const n=dv.getUint16(e+10,true);
+  for(let k=0;k<n;k++){
+    if(dv.getUint32(c,true)!==0x02014b50)throw new Error("ZIP ungültig (Verzeichnis)");
+    const method=dv.getUint16(c+10,true),csize=dv.getUint32(c+20,true),nl=dv.getUint16(c+28,true),xl=dv.getUint16(c+30,true),cl=dv.getUint16(c+32,true),off=dv.getUint32(c+42,true);
+    const name=new TextDecoder().decode(u8.subarray(c+46,c+46+nl));c+=46+nl+xl+cl;
+    if(name.endsWith("/"))continue;
+    const ds=off+30+dv.getUint16(off+26,true)+dv.getUint16(off+28,true);const data=u8.subarray(ds,ds+csize);
+    if(method===0)return data.slice();
+    if(method===8)return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    throw new Error("ZIP-Methode "+method+" nicht unterstützt");
+  }
+  throw new Error("ZIP leer");
+}
 async function pcDownload(){const f=await pcFind();if(!f)return null;
-  /* 1. Weg: gettextfile liefert den Inhalt direkt (das Paket ist JSON-Text) – kein Download-Link, keine Referer-Prüfung */
-  let first="";
-  try{const u=new URL(pcBase()+"/gettextfile");u.searchParams.set("fileid",String(f.fileid));u.searchParams.set("access_token",sync.accessToken);
-    const r=await fetch(u.toString(),{referrerPolicy:"no-referrer"});const t=await r.text();let o=null;try{o=JSON.parse(t);}catch(e){}
-    if(o&&o.app==="Notizen")return new TextEncoder().encode(t);
-    first=o&&o.result?(o.result+(o.error?" – "+o.error:"")):("HTTP "+r.status);
-  }catch(e){first=e.message;}
-  /* 2. Weg (Rückfall): Download-Link */
-  const j=await pcCall("getfilelink",{fileid:f.fileid});if(j.result!==0)throw new Error("pCloud Download: gettextfile "+first+" / link "+j.result+(j.error?" – "+j.error:""));const host=j.hosts&&j.hosts[0];if(!host)return null;const d=await fetch("https://"+host+j.path,{referrerPolicy:"no-referrer"});if(!d.ok)throw new Error("pCloud download HTTP "+d.status);return new Uint8Array(await d.arrayBuffer());}
+  /* getfilelink/gettextfile sind für Web-Apps gesperrt (Referer pcloud.com) – getzip liefert direkt vom API-Server */
+  const u=new URL(pcBase()+"/getzip");u.searchParams.set("fileids",String(f.fileid));u.searchParams.set("access_token",sync.accessToken);
+  const r=await fetch(u.toString(),{referrerPolicy:"no-referrer"});const buf=await r.arrayBuffer();const b=new Uint8Array(buf);
+  if(!(b[0]===0x50&&b[1]===0x4b)){let t="";try{const o=JSON.parse(new TextDecoder().decode(b));t=o.result+(o.error?" – "+o.error:"");}catch(e){t="HTTP "+r.status;}throw new Error("pCloud getzip "+t);}
+  return unzipSingle(buf);}
 async function pcUpload(bytes,retry){const fid=await pcFolder();const u=new URL(pcBase()+"/uploadfile");u.searchParams.set("access_token",sync.accessToken);u.searchParams.set("folderid",String(fid));u.searchParams.set("nopartial","1");const fd=new FormData();fd.append("notizen.vault",new Blob([bytes],{type:"application/octet-stream"}),"notizen.vault");const r=await fetch(u.toString(),{method:"POST",body:fd,referrerPolicy:"no-referrer"});const j=await r.json();if(j.result===2005&&!retry){sync.pcFolderId=null;return pcUpload(bytes,true);}if(j.result!==0)throw pcErr("Upload",j);}
 
 /* Sync ausführen: ziehen+mischen, dann hochladen */
