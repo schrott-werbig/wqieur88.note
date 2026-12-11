@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http: https://*.pcloud.com https://login.microsoftonline.com https://graph.microsoft.com https://*.onedrive.com https://*.1drv.com https://*.sharepoint.com; font-src 'none'; media-src blob:; object-src 'none'; frame-src 'none'; worker-src 'self' blob:; child-src 'none'; manifest-src 'self'; base-uri 'none'; form-action 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http: https://login.microsoftonline.com https://graph.microsoft.com https://*.onedrive.com https://*.1drv.com https://*.sharepoint.com; font-src 'none'; media-src blob:; object-src 'none'; frame-src 'none'; worker-src 'self' blob:; child-src 'none'; manifest-src 'self'; base-uri 'none'; form-action 'none';">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#13233f">
 <meta name="mobile-web-app-capable" content="yes">
@@ -707,7 +707,7 @@
 /* App-Version: wird bei JEDER Auslieferung erhöht (Datum.Laufnummer) und auf dem
    Sperrbildschirm angezeigt – so ist nach einem Update sofort sichtbar, ob die
    PWA bereits die neue Fassung geladen hat oder noch die alte aus dem Cache zeigt. */
-const APP_VERSION="2026-12-11.6";
+const APP_VERSION="2026-12-11.7";
 
 /* ---- IndexedDB ---- */
 const DB_NAME="secureNotesDB", DB_VER=2;
@@ -907,7 +907,7 @@ function manualNoteHtml(){return ""+
 
   "<h2>Geräte-Sync (Syncthing &amp; Co.)</h2>"+
   "<p>Über das Sync-Symbol (⟳) lässt sich der gesamte Tresor als <b>verschlüsselte Datei mit festem Namen</b> speichern. Legst du diese Datei in einen Ordner, den ein Sync-Programm wie <b>Syncthing</b> überwacht, gleicht es sie automatisch zwischen deinen Geräten ab. Auf jedem Gerät tippst du dann selbst auf „Aktualisieren“ (speichern) bzw. „Einlesen“ (importieren). Es findet bewusst kein automatisches Zusammenführen statt – du behältst die Kontrolle. Übertragen wird immer nur das <i>verschlüsselte</i> Paket.</p>"+
-  "<h3>Automatischer Sync (WebDAV, pCloud, OneDrive)</h3>"+
+  "<h3>Automatischer Sync (WebDAV, OneDrive)</h3>"+
   "<p>Für vollautomatischen Abgleich: In der Seitenleiste „Cloud-Sync“ wählen. <b>WebDAV</b> ist der einfachste Weg – er funktioniert mit NAS, Nextcloud oder einem eigenen Server (Einrichtung Schritt für Schritt in der Datei SYNC-EINRICHTUNG.txt im Programmpaket, inkl. Anleitung für einen eigenen Linux-Server). Ist der Sync verbunden, gleicht die App selbstständig ab: beim Entsperren, beim Zurückkehren in die App, kurz nach Änderungen und beim Verlassen. Notizen werden dabei <b>einzeln zusammengeführt</b> – auf zwei Geräten bearbeitete <i>verschiedene</i> Notizen bleiben beide erhalten; bei derselben Notiz gewinnt die neuere Fassung. Übertragen wird ausschliesslich das AES-256-verschlüsselte Paket, der Server sieht nie Klartext.</p>"+
 
   "<h2>Text anonymisieren (für KI)</h2>"+
@@ -4958,7 +4958,7 @@ $("installGo").addEventListener("click",async()=>{$("installBanner").classList.r
 $("installX").addEventListener("click",()=>$("installBanner").classList.remove("show"));
 window.addEventListener("appinstalled",()=>{$("installBanner").classList.remove("show");deferredPrompt=null;});
 
-/* ===== Cloud-Sync (pCloud / OneDrive) – es wird ausschliesslich das verschlüsselte Paket übertragen ===== */
+/* ===== Cloud-Sync (OneDrive) – es wird ausschliesslich das verschlüsselte Paket übertragen ===== */
 let sync=null, pendingOAuth=null, syncing=false;
 
 /* OAuth-Rückkehr aus der URL einsammeln (läuft beim Laden) */
@@ -4980,9 +4980,7 @@ async function startAuth(provider,clientId){
   sessionStorage.setItem("oauth_provider",provider);
   sessionStorage.setItem("oauth_clientId",clientId);
   sessionStorage.setItem("oauth_state",state);
-  if(provider==="pcloud"){
-    location.href="https://my.pcloud.com/oauth2/authorize?client_id="+encodeURIComponent(clientId)+"&response_type=token&redirect_uri="+encodeURIComponent(redirectUri())+"&state="+state;
-  }else{
+  {
     const verifier=randHex(48);sessionStorage.setItem("oauth_verifier",verifier);
     const challenge=b64url(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier)));
     location.href="https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id="+encodeURIComponent(clientId)+"&response_type=code&redirect_uri="+encodeURIComponent(redirectUri())+"&scope="+encodeURIComponent("Files.ReadWrite.AppFolder offline_access")+"&code_challenge="+challenge+"&code_challenge_method=S256&response_mode=query&state="+state;
@@ -4996,10 +4994,7 @@ async function maybeCompleteOAuth(){
   if(p.error){toast("Anmeldung abgebrochen: "+(p.desc||p.error));cleanupOAuthSession();return;}
   if(p.state&&state&&p.state!==state){toast("Sicherheitsfehler (State)");cleanupOAuthSession();return;}
   try{
-    if(provider==="pcloud"){
-      if(!p.access_token)throw new Error("Kein Token erhalten");
-      sync={provider:"pcloud",clientId,accessToken:p.access_token,host:p.host||"api.pcloud.com",autoSync:true,lastSync:0,lastRemoteModified:0};
-    }else{
+    if(provider==="onedrive"){
       const verifier=sessionStorage.getItem("oauth_verifier");
       const body=new URLSearchParams({client_id:clientId,grant_type:"authorization_code",code:p.code,redirect_uri:redirectUri(),code_verifier:verifier,scope:"Files.ReadWrite.AppFolder offline_access"});
       const r=await fetch("https://login.microsoftonline.com/common/oauth2/v2.0/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body});
@@ -5011,7 +5006,7 @@ async function maybeCompleteOAuth(){
 }
 
 /* Sync-Konfiguration (verschlüsselt, bleibt lokal) */
-async function loadSyncCfg(){const rec=await idbGet("meta","synccfg");if(rec){try{sync=await decryptObj(cryptoKey,rec);}catch(e){sync=null;}}else sync=null;}
+async function loadSyncCfg(){const rec=await idbGet("meta","synccfg");if(rec){try{sync=await decryptObj(cryptoKey,rec);}catch(e){sync=null;}}else sync=null;if(sync&&sync.provider==="pcloud"){sync=null;try{await idbDelete("meta","synccfg");}catch(e){}setTimeout(()=>toast("pCloud-Sync wurde entfernt – bitte Cloud-Sync neu einrichten"),800);}}
 async function saveSyncCfg(){if(!sync){await idbDelete("meta","synccfg");return;}const blob=await encryptObj(cryptoKey,sync);await idbPut("meta",{id:"synccfg",...blob});}
 async function disconnectSync(){sync=null;await idbDelete("meta","synccfg");}
 
@@ -5019,7 +5014,7 @@ async function disconnectSync(){sync=null;await idbDelete("meta","synccfg");}
    Datei = JSON mit eigenem Salt; Inhalt AES-256-GCM, Schlüssel per PBKDF2 aus einem Passwort
    (leer = Tresor-Passwort der Sitzung). Nur die Zugangsfelder, keine Sync-Zustände. */
 const SYNC_CRED_FILENAME="notizen-sync-zugang.json";
-const SYNC_CRED_FIELDS={webdav:["baseUrl","user","pass"],pcloud:["clientId","accessToken","host"],onedrive:["clientId","refreshToken"]};
+const SYNC_CRED_FIELDS={webdav:["baseUrl","user","pass"],onedrive:["clientId","refreshToken"]};
 function syncCredsFrom(s){
   const f=SYNC_CRED_FIELDS[s&&s.provider];if(!f)return null;
   const o={provider:s.provider};f.forEach(k=>{if(s[k]!=null)o[k]=s[k];});return o;
@@ -5044,7 +5039,7 @@ function exportSyncCreds(){
     '<input type="password" id="__cpw1" placeholder="Passwort für die Datei (leer = Tresor-Passwort)" autocomplete="new-password">'+
     '<input type="password" id="__cpw2" placeholder="Passwort wiederholen" autocomplete="new-password">'+
     (sync.provider==="onedrive"?'<p style="font-size:11.5px;color:var(--text-dim);">Hinweis OneDrive: Das Anmelde-Token läuft nach längerer Nichtnutzung ab. Dann bei der Wiederherstellung neu anmelden (Client-ID bleibt gleich).</p>':'')+
-    (sync.provider==="pcloud"?'<p style="font-size:11.5px;color:var(--text-dim);">Hinweis pCloud: Wird die App im pCloud-Konto widerrufen, ist das gesicherte Token ungültig.</p>':'')+
+
     '<p id="__cmsg" style="color:var(--danger);min-height:14px;margin:6px 0 0;font-size:12px;"></p>',
     buttons:[{label:"Abbrechen",cls:"btn-ghost",act:closeModal},{label:"Datei speichern",cls:"btn-blue",act:async()=>{
       const p1=$("__cpw1").value,p2=$("__cpw2").value,msg=$("__cmsg");
@@ -5134,9 +5129,9 @@ async function mergeRemotePackage(pkg){
 
 /* Provider-Dispatch */
 async function providerEnsureToken(){if(sync.provider==="onedrive"){if(!sync.expiresAt||Date.now()>sync.expiresAt-60000)await odRefresh();}}
-function providerRemoteMeta(){return sync.provider==="pcloud"?pcMeta():(sync.provider==="webdav"?wdMeta():odMeta());}
-function providerUpload(b){return sync.provider==="pcloud"?pcUpload(b):(sync.provider==="webdav"?wdUpload(b):odUpload(b));}
-function providerDownload(){return sync.provider==="pcloud"?pcDownload():(sync.provider==="webdav"?wdDownload():odDownload());}
+function providerRemoteMeta(){return sync.provider==="webdav"?wdMeta():odMeta();}
+function providerUpload(b){return sync.provider==="webdav"?wdUpload(b):odUpload(b);}
+function providerDownload(){return sync.provider==="webdav"?wdDownload():odDownload();}
 
 /* --- WebDAV (NAS, Nextcloud, viele Cloud-Anbieter) --- */
 /* Zugangsdaten (URL, Benutzer, Passwort) liegen im verschlüsselten sync-Objekt. Übertragen wird nur
@@ -5193,64 +5188,6 @@ async function odUpload(bytes){
   for(let start=0;start<total;start+=CH){const end=Math.min(start+CH,total);const chunk=bytes.slice(start,end);const rr=await fetch(sj.uploadUrl,{method:"PUT",headers:{"Content-Range":"bytes "+start+"-"+(end-1)+"/"+total},body:chunk});if(!(rr.status===200||rr.status===201||rr.status===202))throw new Error("Chunk HTTP "+rr.status);}
 }
 
-/* --- pCloud --- */
-function pcBase(){return "https://"+(sync.host||"api.pcloud.com");}
-async function pcCall(method,params,opts){const u=new URL(pcBase()+"/"+method);Object.entries(params||{}).forEach(([k,v])=>u.searchParams.set(k,v));u.searchParams.set("access_token",sync.accessToken);const r=await fetch(u.toString(),Object.assign({referrerPolicy:"no-referrer"},opts||{}));return r.json();}
-/* Ordner per folderid statt Pfad: funktioniert mit «Private» (App-Ordner) und «All folders». */
-function pcErr(what,j){return new Error("pCloud "+what+" "+j.result+(j.error?" – "+j.error:""));}
-async function pcFolder(){
-  if(sync.pcFolderId!=null)return sync.pcFolderId;
-  const j=await pcCall("createfolderifnotexists",{folderid:0,name:"Notizen"});
-  if(j.result!==0)throw pcErr("Ordner",j);
-  sync.pcFolderId=j.metadata.folderid;return sync.pcFolderId;
-}
-async function pcFind(retry){
-  const fid=await pcFolder();
-  const j=await pcCall("listfolder",{folderid:fid});
-  if(j.result===2005&&!retry){sync.pcFolderId=null;return pcFind(true);}
-  if(j.result!==0)throw pcErr("listfolder",j);
-  return ((j.metadata&&j.metadata.contents)||[]).find(c=>!c.isfolder&&c.name==="notizen.vault")||null;
-}
-async function pcMeta(){const f=await pcFind();return f?{modified:Date.parse(f.modified)||0}:null;}
-/* ZIP mit einer Datei entpacken (Central Directory lesen; «stored» oder «deflate») */
-async function unzipSingle(buf){
-  const u8=new Uint8Array(buf),dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
-  let e=-1;for(let i=u8.length-22;i>=Math.max(0,u8.length-65558);i--){if(dv.getUint32(i,true)===0x06054b50){e=i;break;}}
-  if(e<0)throw new Error("ZIP ungültig (kein Verzeichnis)");
-  let c=dv.getUint32(e+16,true);const n=dv.getUint16(e+10,true);
-  for(let k=0;k<n;k++){
-    if(dv.getUint32(c,true)!==0x02014b50)throw new Error("ZIP ungültig (Verzeichnis)");
-    const method=dv.getUint16(c+10,true),csize=dv.getUint32(c+20,true),nl=dv.getUint16(c+28,true),xl=dv.getUint16(c+30,true),cl=dv.getUint16(c+32,true),off=dv.getUint32(c+42,true);
-    const name=new TextDecoder().decode(u8.subarray(c+46,c+46+nl));c+=46+nl+xl+cl;
-    if(name.endsWith("/"))continue;
-    const ds=off+30+dv.getUint16(off+26,true)+dv.getUint16(off+28,true);const data=u8.subarray(ds,ds+csize);
-    if(method===0)return data.slice();
-    if(method===8)return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
-    throw new Error("ZIP-Methode "+method+" nicht unterstützt");
-  }
-  throw new Error("ZIP leer");
-}
-/* Download über Datei-Operationen (file_open/file_read/file_close). getfilelink, gettextfile und getzip
-   sind für Web-Apps gesperrt. Der Datei-Deskriptor gilt pro Verbindung – Browser bündeln Anfragen an
-   denselben Host meist auf einer Verbindung (HTTP/2), deshalb kann das klappen. */
-async function pcRaw(method,params){const u=new URL(pcBase()+"/"+method);Object.entries(params).forEach(([k,v])=>u.searchParams.set(k,String(v)));u.searchParams.set("access_token",sync.accessToken);const r=await fetch(u.toString(),{referrerPolicy:"no-referrer",cache:"no-store"});return new Uint8Array(await r.arrayBuffer());}
-function pcJsonErr(b){if(b.length&&b[0]===0x7b){try{const j=JSON.parse(new TextDecoder().decode(b));if(typeof j.result==="number")return j;}catch(e){}}return null;}
-async function pcDownload(){const f=await pcFind();if(!f)return null;
-  const o=await pcCall("file_open",{flags:0,fileid:f.fileid});
-  if(o.result!==0)throw pcErr("file_open",o);
-  const fd=o.fd,parts=[];let total=0;const CH=4*1024*1024,size=f.size||0;
-  try{
-    for(let off=0;off<size||(!size&&parts.length===0);off+=CH){
-      const b=await pcRaw("file_pread",{fd,count:CH,offset:off});
-      const e=pcJsonErr(b);
-      if(e&&!(e.result===0&&b.length<200))throw pcErr("file_pread",e);
-      parts.push(b);total+=b.length;if(b.length<CH)break;
-    }
-  }finally{pcCall("file_close",{fd}).catch(()=>{});}
-  const out=new Uint8Array(total);let p=0;for(const x of parts){out.set(x,p);p+=x.length;}
-  if(size&&total!==size)throw new Error("pCloud Download unvollständig ("+total+" von "+size+" Bytes)");
-  return out;}
-async function pcUpload(bytes,retry){const fid=await pcFolder();const u=new URL(pcBase()+"/uploadfile");u.searchParams.set("access_token",sync.accessToken);u.searchParams.set("folderid",String(fid));u.searchParams.set("nopartial","1");const fd=new FormData();fd.append("notizen.vault",new Blob([bytes],{type:"application/octet-stream"}),"notizen.vault");const r=await fetch(u.toString(),{method:"POST",body:fd,referrerPolicy:"no-referrer"});const j=await r.json();if(j.result===2005&&!retry){sync.pcFolderId=null;return pcUpload(bytes,true);}if(j.result!==0)throw pcErr("Upload",j);}
 
 /* Sync ausführen: ziehen+mischen, dann hochladen */
 async function syncNow(silent){
@@ -5276,7 +5213,7 @@ async function syncNow(silent){
 async function pushOnly(){if(!sync||!sync.provider||syncing)return;try{await providerEnsureToken();const up=await buildPackageBytes();await providerUpload(up);sync.lastSync=now();const m=await providerRemoteMeta();sync.lastRemoteModified=(m&&m.modified)||now();await saveSyncCfg();}catch(e){}}
 
 /* UI */
-function provName(p){return p==="pcloud"?"pCloud":(p==="webdav"?"WebDAV":"OneDrive");}
+function provName(p){return p==="webdav"?"WebDAV":"OneDrive";}
 function updateSyncUI(s){const el=$("syncLabel");if(!el)return;if(s)el.textContent=s;else if(sync&&sync.provider)el.textContent="Sync: "+provName(sync.provider);else el.textContent="Cloud-Sync";}
 function openSyncModal(){
   closeSidebar();
@@ -5291,7 +5228,6 @@ function openSyncModal(){
   }else{
     modal({title:"Cloud-Sync einrichten",body:
       '<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:6px;"><input type="radio" name="__prov" value="webdav" checked> WebDAV (NAS, Nextcloud u.a.)</label>'+
-      '<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:6px;"><input type="radio" name="__prov" value="pcloud"> pCloud</label>'+
       '<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:12px;"><input type="radio" name="__prov" value="onedrive"> OneDrive (Microsoft)</label>'+
       '<div id="__webdavFields">'+
         '<input type="text" id="__wurl" placeholder="WebDAV-Adresse, z.B. https://nas.example.com/remote.php/dav/files/mike/Notizen/" autocomplete="off">'+
@@ -5312,7 +5248,7 @@ function openSyncModal(){
       const prov=document.querySelector('input[name=__prov]:checked').value;
       $("__webdavFields").style.display=prov==="webdav"?"":"none";
       $("__oauthFields").style.display=prov==="webdav"?"none":"";
-      if(prov!=="webdav"){$("__provhint").innerHTML=prov==="pcloud"?'pCloud: App im pCloud-Entwicklerbereich („My applications“) anlegen, obige Redirect-URI eintragen, Client-ID hier einfügen.':'OneDrive: in <b>Azure Portal → App-Registrierungen</b> anlegen, Plattform <b>Single-page application (SPA)</b> mit obiger Redirect-URI, API-Berechtigung <b>Files.ReadWrite.AppFolder</b> und <b>offline_access</b>.';}
+      if(prov!=="webdav"){$("__provhint").innerHTML='OneDrive: in <b>Azure Portal → App-Registrierungen</b> anlegen, Plattform <b>Single-page application (SPA)</b> mit obiger Redirect-URI, API-Berechtigung <b>Files.ReadWrite.AppFolder</b> und <b>offline_access</b>.';}
     };
     document.querySelectorAll('input[name=__prov]').forEach(r=>r.addEventListener("change",refresh));refresh();
   }
