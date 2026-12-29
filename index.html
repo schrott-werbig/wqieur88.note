@@ -707,7 +707,7 @@
 /* App-Version: wird bei JEDER Auslieferung erhöht (Datum.Laufnummer) und auf dem
    Sperrbildschirm angezeigt – so ist nach einem Update sofort sichtbar, ob die
    PWA bereits die neue Fassung geladen hat oder noch die alte aus dem Cache zeigt. */
-const APP_VERSION="2026-12-11.7";
+const APP_VERSION="2026-12-29.1";
 
 /* ---- IndexedDB ---- */
 const DB_NAME="secureNotesDB", DB_VER=2;
@@ -5143,35 +5143,54 @@ function wdFileUrl(){
   if(!/\/$/.test(base))base+="/";
   return base+"notizen.vault";
 }
+/* fetch mit verständlicher Meldung bei Netzwerk-/CORS-Fehlern (Browser liefert dann nur «Failed to fetch») */
+function wdIsPcloud(){return /^https:\/\/e?webdav\.pcloud\.com(\/|:|$)/i.test(sync.baseUrl||"");}
+async function wdFetch(url,opts){
+  try{return await fetch(url,Object.assign({cache:"no-store",credentials:"omit"},opts));}
+  catch(e){
+    throw new Error(wdIsPcloud()
+      ?"Keine Verbindung zu pCloud-WebDAV. Entweder offline, oder pCloud erlaubt keinen Zugriff aus dem Browser (CORS). Prüfen: Abo mit WebDAV, 2FA aus, richtige Region (EU: ewebdav.pcloud.com)."
+      :"Keine Verbindung zum Server (offline, falsche Adresse oder fehlende CORS-Freigabe für diese App).");
+  }
+}
+function wdAuthErr(){return new Error(wdIsPcloud()?"Anmeldung bei pCloud fehlgeschlagen – E-Mail/Passwort prüfen; bei aktiver Zwei-Faktor-Anmeldung funktioniert WebDAV nicht.":"Anmeldung fehlgeschlagen (Benutzer/Passwort)");}
+function wdDirUrl(){let base=sync.baseUrl||"";if(!/\/$/.test(base))base+="/";return base;}
+const WD_PROPFIND_MOD='<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>';
+function wdParseModified(text){const m=/<(?:[\w.-]+:)?getlastmodified[^>]*>\s*([^<]+?)\s*<\/(?:[\w.-]+:)?getlastmodified>/i.exec(text);return m?(Date.parse(m[1])||0):0;}
 async function wdMeta(){
   // PROPFIND auf die Datei: Existenz + Änderungsdatum
-  const r=await fetch(wdFileUrl(),{method:"PROPFIND",headers:{Authorization:wdAuthHeader(),Depth:"0","Content-Type":"application/xml"},body:'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>'});
+  const r=await wdFetch(wdFileUrl(),{method:"PROPFIND",headers:{Authorization:wdAuthHeader(),Depth:"0","Content-Type":"application/xml"},body:WD_PROPFIND_MOD});
   if(r.status===404)return null;
-  if(r.status===401)throw new Error("Anmeldung fehlgeschlagen (Benutzer/Passwort)");
+  if(r.status===401||r.status===403)throw wdAuthErr();
   if(!(r.ok||r.status===207))throw new Error("WebDAV PROPFIND HTTP "+r.status);
-  const text=await r.text();
-  const m=/<d:getlastmodified[^>]*>([^<]+)<\/d:getlastmodified>/i.exec(text)||/<getlastmodified[^>]*>([^<]+)<\/getlastmodified>/i.exec(text);
-  const modified=m?Date.parse(m[1])||0:0;
-  return {modified};
+  return {modified:wdParseModified(await r.text())};
 }
 async function wdDownload(){
-  const r=await fetch(wdFileUrl(),{method:"GET",headers:{Authorization:wdAuthHeader()}});
+  const r=await wdFetch(wdFileUrl(),{method:"GET",headers:{Authorization:wdAuthHeader()}});
   if(r.status===404)return null;
-  if(r.status===401)throw new Error("Anmeldung fehlgeschlagen (Benutzer/Passwort)");
+  if(r.status===401||r.status===403)throw wdAuthErr();
   if(!r.ok)throw new Error("WebDAV Download HTTP "+r.status);
   return new Uint8Array(await r.arrayBuffer());
 }
 async function wdUpload(bytes){
-  const r=await fetch(wdFileUrl(),{method:"PUT",headers:{Authorization:wdAuthHeader(),"Content-Type":"application/octet-stream"},body:bytes});
-  if(r.status===401)throw new Error("Anmeldung fehlgeschlagen (Benutzer/Passwort)");
+  let r=await wdFetch(wdFileUrl(),{method:"PUT",headers:{Authorization:wdAuthHeader(),"Content-Type":"application/octet-stream"},body:bytes});
+  if(r.status===409||r.status===404){await wdEnsureDir();r=await wdFetch(wdFileUrl(),{method:"PUT",headers:{Authorization:wdAuthHeader(),"Content-Type":"application/octet-stream"},body:bytes});}
+  if(r.status===401||r.status===403)throw wdAuthErr();
   if(!(r.ok||r.status===201||r.status===204))throw new Error("WebDAV Upload HTTP "+r.status);
 }
-/* Verbindung testen: einfacher PROPFIND aufs Verzeichnis. */
+/* Zielordner anlegen, falls er fehlt (MKCOL). 405 = existiert bereits. */
+async function wdEnsureDir(){
+  const r=await wdFetch(wdDirUrl(),{method:"MKCOL",headers:{Authorization:wdAuthHeader()}});
+  if(r.status===401||r.status===403)throw wdAuthErr();
+  if(!(r.ok||r.status===201||r.status===405))throw new Error("Ordner konnte nicht angelegt werden (HTTP "+r.status+") – übergeordneten Pfad prüfen");
+}
+/* Verbindung testen: PROPFIND aufs Verzeichnis; fehlt es, wird es angelegt. */
 async function wdTest(){
-  let base=sync.baseUrl||"";if(!/\/$/.test(base))base+="/";
-  const r=await fetch(base,{method:"PROPFIND",headers:{Authorization:wdAuthHeader(),Depth:"0","Content-Type":"application/xml"},body:'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>'});
-  if(r.status===401)throw new Error("Anmeldung fehlgeschlagen – Benutzer oder Passwort falsch");
-  if(!(r.ok||r.status===207))throw new Error("Server antwortet mit HTTP "+r.status+" – URL prüfen");
+  const req=()=>wdFetch(wdDirUrl(),{method:"PROPFIND",headers:{Authorization:wdAuthHeader(),Depth:"0","Content-Type":"application/xml"},body:'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>'});
+  let r=await req();
+  if(r.status===401||r.status===403)throw wdAuthErr();
+  if(r.status===404){await wdEnsureDir();r=await req();}
+  if(!(r.ok||r.status===207))throw new Error("Server antwortet mit HTTP "+r.status+" – Adresse prüfen");
   return true;
 }
 
@@ -5233,6 +5252,7 @@ function openSyncModal(){
         '<input type="text" id="__wurl" placeholder="WebDAV-Adresse, z.B. https://nas.example.com/remote.php/dav/files/mike/Notizen/" autocomplete="off">'+
         '<input type="text" id="__wuser" placeholder="Benutzername" autocomplete="off">'+
         '<input type="password" id="__wpass" placeholder="Passwort (ggf. App-Passwort)" autocomplete="new-password">'+
+        '<p style="font-size:12px;margin:2px 0 6px;">Vorlage: <a href="#" id="__wpcloud">pCloud (Region Europa)</a> · <a href="#" id="__wpcloudus">pCloud (Region USA)</a></p>'+
         '<p style="font-size:11.5px;color:var(--text-dim);margin:2px 0 0;">Die Adresse muss auf ein <b>bestehendes Verzeichnis</b> zeigen und mit <b>https://</b> beginnen (http nur für localhost-Tests – Browser deaktivieren die Verschlüsselung auf http-Seiten). Einrichtung eines eigenen Servers, auch ohne Domain: siehe SYNC-EINRICHTUNG.txt. Zugangsdaten werden verschlüsselt lokal gespeichert; übertragen wird nur das verschlüsselte Paket.</p>'+
       '</div>'+
       '<div id="__oauthFields" style="display:none;">'+
@@ -5251,6 +5271,9 @@ function openSyncModal(){
       if(prov!=="webdav"){$("__provhint").innerHTML='OneDrive: in <b>Azure Portal → App-Registrierungen</b> anlegen, Plattform <b>Single-page application (SPA)</b> mit obiger Redirect-URI, API-Berechtigung <b>Files.ReadWrite.AppFolder</b> und <b>offline_access</b>.';}
     };
     document.querySelectorAll('input[name=__prov]').forEach(r=>r.addEventListener("change",refresh));refresh();
+    const pcPreset=(host)=>e=>{e.preventDefault();$("__wurl").value="https://"+host+"/Notizen/";$("__wuser").placeholder="pCloud-E-Mail-Adresse";$("__wpass").placeholder="pCloud-Passwort";
+      $("__wmsg").style.color="var(--text-dim)";$("__wmsg").textContent="pCloud-WebDAV: E-Mail und pCloud-Passwort eingeben. Zwei-Faktor-Anmeldung muss aus sein. Der Ordner /Notizen wird bei Bedarf angelegt.";$("__wuser").focus();};
+    $("__wpcloud").addEventListener("click",pcPreset("ewebdav.pcloud.com"));$("__wpcloudus").addEventListener("click",pcPreset("webdav.pcloud.com"));
   }
 }
 async function connectFromModal(){
